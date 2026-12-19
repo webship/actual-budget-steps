@@ -1,0 +1,17 @@
+node_modules/
+.claude/
+tests/reports/*.json
+tests/reports/*.html
+tests/reports/*.pdf
+screenshots/
+videos/
+*.log
+.DS_Store
+site/data/
+site/.server.pid
+site/.server.log
+site/node_modules/
+site/package-lock.json
+tests/screenshots/
+tests/selectors/
+site/.password
