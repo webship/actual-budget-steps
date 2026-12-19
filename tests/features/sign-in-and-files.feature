@@ -8,8 +8,10 @@ Feature: Sign in to the budget server and open a budget file
     When I sign in to the budget server as "administrator"
     Then the budget files list should show "Household Sample"
 
-  # The browser logs the refused sign-in (401) as "Failed to load resource": not the app's fault.
-  @js-off
+  # The browser logs the refused sign-in (401) as "Failed to load resource": not the app's fault. The server refuses
+  # every sign-in from an address for 15 minutes after five wrong passwords: CUCUMBER_TAGS='not @wip and not @must-fail
+  # and not @refused-sign-in' leaves this scenario out of runs made one after another.
+  @js-off @refused-sign-in
   Scenario: A wrong password is refused
     When I sign in to the budget server with the password "not-the-password"
     Then the sign-in should be refused with "Invalid password"

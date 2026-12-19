@@ -308,8 +308,10 @@ server as "<handle>"` types the password of an account of `worldParameters.users
 A suite never changes the password. The build script sets it on the server's first-run setup; the Workspace plugin's
 builder does the same with `--add-users`.
 
-The server refuses a sign-in for 15 minutes after five wrong passwords from one address. The suite has one refused
-sign-in; keep yours few too.
+The server refuses every sign-in from an address for 15 minutes after five wrong passwords from it (a step then fails
+with "The server refused the sign-in: too many requests."). The suite has one wrong password, in the scenario tagged
+`@refused-sign-in`: to run the suite more than four times in 15 minutes against one server, leave it out
+(`CUCUMBER_TAGS='not @wip and not @must-fail and not @refused-sign-in'`). Keep yours few too.
 
 ## The test site
 

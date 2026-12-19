@@ -166,8 +166,11 @@ async function signedIn(world) {
         || document.querySelector('[data-testid=budget-name]'));
     }, null, { timeout: waitFor(world) });
   } catch (err) {
-    const message = await page.locator('form, [role=main], body').first().innerText().catch(() => '');
-    throw friendly({ message: 'The app did not open after signing in.', cause: err, hint: `The browser is at ${page.url()}. The page says: ${clean(message).slice(0, 200)}` });
+    const message = clean(await page.locator('form, [role=main], body').first().innerText().catch(() => ''));
+    if (/too-many-requests/i.test(message)) {
+      throw friendly({ message: 'The server refused the sign-in: too many requests.', cause: err, hint: 'After five wrong passwords from one address the server refuses every sign-in from it for 15 minutes. Wait, and run the scenarios with a wrong password (@refused-sign-in) less often.' });
+    }
+    throw friendly({ message: 'The app did not open after signing in.', cause: err, hint: `The browser is at ${page.url()}. The page says: ${message.slice(0, 200)}` });
   }
 }
 
