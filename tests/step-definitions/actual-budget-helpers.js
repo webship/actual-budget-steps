@@ -89,14 +89,22 @@ function account(world, handle) {
 // ---------------------------------------------------------------------------
 
 async function serverCall(world, method, route, body, token) {
-  const res = await fetch(appUrl(world, route), {
-    method,
-    headers: { 'content-type': 'application/json', ...(token ? { 'x-actual-token': token } : {}) },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const json = await res.json().catch(() => ({}));
-  if (json.status !== 'ok') throw new Error(`${method} ${route} answered ${res.status} ${json.reason || ''}`.trim());
-  return json.data;
+  // Playwright's own request context: it takes the site's local certificate (as the browser does), which Node's fetch
+  // refuses on a DDEV address.
+  const { request } = require('playwright');
+  const api = await request.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const res = await api.fetch(appUrl(world, route), {
+      method,
+      headers: { 'content-type': 'application/json', ...(token ? { 'x-actual-token': token } : {}) },
+      data: body ? JSON.stringify(body) : undefined,
+    });
+    const json = await res.json().catch(() => ({}));
+    if (json.status !== 'ok') throw new Error(`${method} ${route} answered ${res.status()} ${json.reason || ''}`.trim());
+    return json.data;
+  } finally {
+    await api.dispose();
+  }
 }
 
 /** A token of the server, signed in with the password of the scenario's account (the first handle by default). */
