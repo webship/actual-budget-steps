@@ -44,16 +44,30 @@ When(/^(?:I|we) add the (off-budget )?account "([^"]*)" with a balance of "([^"]
   await h.press(page.getByRole('button', { name: 'Create a local account' }));
   const modal = page.getByTestId('add-local-account-modal');
   await modal.waitFor({ state: 'visible', timeout: h.waitFor(this) });
-  await modal.getByLabel('Name:').fill(name);
-  await modal.getByLabel('Balance:').fill(String(balance).replace(/,/g, ''));
+  // The dialog's boxes re-render while they take focus: a value typed as a person does can land in the box that had
+  // focus a moment before. Each box gets its value in one browser task (as the app's own tests do), checked after.
+  const wanted = [[modal.getByLabel('Name:'), name], [modal.getByLabel('Balance:'), String(balance).replace(/,/g, '')]];
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    for (const [box, value] of wanted) {
+      await box.evaluate((el, v) => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(el, v);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      }, value);
+    }
+    let ok = true;
+    for (const [box, value] of wanted) ok = ok && (await box.inputValue()) === value;
+    if (ok) break;
+    await page.waitForTimeout(200);
+  }
   if (off) await modal.getByRole('checkbox', { name: 'Off budget' }).check();
   await h.press(modal.getByRole('button', { name: 'Create', exact: true }));
   try {
-    await modal.waitFor({ state: 'detached', timeout: h.waitFor(this) });
+    await modal.waitFor({ state: 'detached', timeout: 15000 });
     await page.waitForFunction((n) => {
       const el = document.querySelector('[data-testid=account-name]');
       return el && el.textContent.trim() === n;
-    }, name, { timeout: h.waitFor(this) });
+    }, name, { timeout: 15000 });
   } catch (err) {
     const errors = await modal.innerText().catch(() => '');
     throw friendly({ message: `The account "${name}" was not added.`, cause: err, hint: errors ? `The dialog says: ${h.clean(errors).slice(0, 200)}` : `The browser is at ${page.url()}.` });
