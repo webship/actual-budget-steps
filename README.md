@@ -191,7 +191,8 @@ A green first run prints every step, then the summary (the starter feature of `n
 scenarios above, passed) and the HTML report it wrote:
 
 ```
-SUMMARY_PLACEHOLDER
+3 scenarios (3 passed)
+11 steps (11 passed)
 ```
 
 From there, copy the features of [`tests/features/`](tests/features/). They also ship in the package, under
