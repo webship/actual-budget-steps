@@ -7,6 +7,7 @@
     "tests/step-definitions/",
     "tests/features/",
     "tests/fixtures/",
+    "site/server.js",
     "site/seed.js",
     "site/package.json",
     "README.md",
