@@ -1,0 +1,12 @@
+{
+  "name": "actual-budget-steps-site",
+  "private": true,
+  "description": "The test site of @webship-js/actual-budget-steps: the budgeting app's sync server behind a small front, and the seed of its sample budget.",
+  "license": "MIT",
+  "engines": { "node": ">= 22.19" },
+  "scripts": { "start": "node server.js", "seed": "node seed.js", "counts": "node seed.js --counts" },
+  "dependencies": {
+    "@actual-app/api": "26.12.0",
+    "@actual-app/sync-server": "26.12.0"
+  }
+}

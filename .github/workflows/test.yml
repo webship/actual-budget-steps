@@ -1,0 +1,152 @@
+name: Test
+
+on:
+  push:
+    branches:
+      - 2.0.x
+  pull_request:
+    branches:
+      - 2.0.x
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# The runs of a pull request share a group, so a newer push cancels the run
+# it supersedes. Every other run (a push to 2.0.x, a run started by hand)
+# gets a group of its own: it is never queued behind another run, and never
+# cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  cucumber:
+    # The budget app's sync server (@actual-app/sync-server from npm) behind the pack's small front (site/server.js),
+    # with its password set and the made-up sample budget (site/seed.js), on two lanes:
+    #   - ddev: a DDEV project on the runner (.github/scripts/build-ddev-site.sh), the app run by the web container,
+    #     Node.js 24 (the lowest the pack's engines field accepts);
+    #   - standalone: the app on the runner with Node.js (.github/scripts/start-standalone.sh), Node.js 26 (the
+    #     latest LTS).
+    # Each lane runs the whole suite twice (the budget files and the sample budget counted before and after), then
+    # the assertions that must fail (tests/must-fail).
+    name: actual-budget-steps test suite (${{ matrix.lane }}, Node.js ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: ddev
+            node: '24'
+            must_fail: true
+          - lane: standalone
+            node: '26'
+            must_fail: true
+    env:
+      HEADLESS: 'true'
+      FORCE_COLOR: '1'
+      SITE_DIR: ${{ github.workspace }}/../actual-budget-site
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check the JSDoc examples and feature steps against the step regexes
+        run: npm run test:examples
+
+      - name: Check that a feature named on the command line runs alone
+        run: npm run test:paths
+
+      - name: Run cucumber-js dry-run (ambiguity / undefined step check)
+        run: npx cucumber-js --dry-run
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium
+
+      - name: Install DDEV
+        if: matrix.lane == 'ddev'
+        uses: ddev/github-action-setup-ddev@v1
+        with:
+          autostart: false
+
+      - name: Build the test site (the budget app, its password and the sample budget)
+        if: matrix.lane == 'ddev'
+        run: .github/scripts/build-ddev-site.sh
+
+      - name: Check the site is the one cucumber.js runs against by default
+        if: matrix.lane == 'ddev'
+        run: |
+          DEFAULT_URL="$(LAUNCH_URL= node -e "console.log(require('./cucumber.js').default.worldParameters.launchUrl)")"
+          echo "Built: $LAUNCH_URL, default: $DEFAULT_URL"
+          test "${LAUNCH_URL%/}" = "$DEFAULT_URL"
+
+      - name: Start the budget app on the runner
+        if: matrix.lane == 'standalone'
+        run: .github/scripts/start-standalone.sh
+
+      - name: Count the budget files and the sample budget (a run must leave them as it found them)
+        run: |
+          if [ "${{ matrix.lane }}" = ddev ]; then
+            COUNTS_ONLY=1 .github/scripts/build-ddev-site.sh | tee "$RUNNER_TEMP/counts-built.txt"
+          else
+            (cd site && SERVER_URL="$LAUNCH_URL" node seed.js --counts) | tee "$RUNNER_TEMP/counts-built.txt"
+          fi
+
+      - name: Run the test suite
+        run: npx cucumber-js
+
+      - name: Run the test suite again (a run changes nothing on the site)
+        run: npx cucumber-js
+
+      - name: Check the runs left the budget files and the sample budget as they were
+        run: |
+          if [ "${{ matrix.lane }}" = ddev ]; then
+            COUNTS_ONLY=1 .github/scripts/build-ddev-site.sh > "$RUNNER_TEMP/counts-run.txt"
+          else
+            (cd site && SERVER_URL="$LAUNCH_URL" node seed.js --counts) > "$RUNNER_TEMP/counts-run.txt"
+          fi
+          diff -u "$RUNNER_TEMP/counts-built.txt" "$RUNNER_TEMP/counts-run.txt"
+
+      - name: Run the assertions that must fail
+        if: matrix.must_fail
+        run: npm run test:must-fail
+
+      - name: Show the logs of the budget app
+        if: failure()
+        run: |
+          if [ "${{ matrix.lane }}" = ddev ]; then
+            cd "$SITE_DIR" && ddev logs -s web --tail 300 < /dev/null || true
+          else
+            cat site/.server.log || true
+          fi
+
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cucumber-report-${{ matrix.lane }}
+          path: tests/reports/
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Upload failure screenshots and videos
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failure-screenshots-${{ matrix.lane }}
+          path: |
+            screenshots/
+            videos/
+          retention-days: 14
+          if-no-files-found: ignore
