@@ -20,12 +20,12 @@ Feature: Assertions on the sample budget that must fail
     Then the open budget file should be "Other Budget"
 
   Scenario: A wrong account balance
-    Fails with: The account "Home Investment" has a balance of 12,000.00, not 11,000.00.
+    Fails with: The account "Home Investment" does not have a balance of 11,000.00.
     When I open the budget file "Household Sample"
     Then the account "Home Investment" should have a balance of "11,000.00"
 
   Scenario: A wrong total
-    Fails with: The "Off budget" total is 12,000.00, not 1.00.
+    Fails with: The "Off budget" total is not 1.00.
     When I open the budget file "Household Sample"
     Then the "Off budget" total should be "1.00"
 
@@ -63,7 +63,7 @@ Feature: Assertions on the sample budget that must fail
       | General  | 1.00    |
 
   Scenario: A wrong cleared state
-    Fails with: The transaction with the payee "Corner Grocer" is cleared, not reconciled.
+    Fails with: The transaction with the payee "Corner Grocer" is not reconciled.
     When I open the budget file "Household Sample"
     And I open the account "Everyday Checking"
     Then the transaction with the payee "Corner Grocer" should be reconciled
@@ -80,7 +80,7 @@ Feature: Assertions on the sample budget that must fail
     Then the account should be all reconciled
 
   Scenario: A wrong budgeted amount
-    Fails with: The category "Groceries" has 400.00 budgeted, not 500.00.
+    Fails with: The category "Groceries" does not have 500.00 budgeted.
     When I open the budget file "Household Sample"
     Then the category "Groceries" should have "500.00" budgeted
 

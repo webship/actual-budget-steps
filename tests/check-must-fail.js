@@ -3,7 +3,7 @@
 
 // Runs the scenarios of tests/must-fail/ and checks that every one of them
 // FAILS, at its last step, with the message its description announces
-// ("Fails with: ..."), and that the message carries a hint.
+// ("Fails with: ..."), and that the message carries a hint and the page, with no call log, raw timeout or stack.
 //
 // A step that cannot fail proves nothing. Each scenario here asserts something
 // that is not true on the test site; the steps before the last one must pass.
@@ -57,7 +57,10 @@ for (const feature of run(`@must-fail and not @must-fail-cleanup and (${lane})`,
     if (!last || last.result.status !== 'failed') { problems.push(`${where}: its last step ${last ? last.result.status : 'is missing'}; it must fail.`); continue; }
     const message = strip(last.result.error_message);
     if (!message.includes(wanted.trim())) { problems.push(`${where}: failed, but not with "${wanted.trim()}":\n      ${message.split('\n').slice(0, 3).join('\n      ')}`); continue; }
-    if (!/Hint:/.test(message)) { problems.push(`${where}: the failure carries no hint:\n      ${message.split('\n')[0]}`); continue; }
+    const shown = message.split('\n').slice(0, 4).join('\n      ');
+    if (!/^\s*Hint: \S/m.test(message)) { problems.push(`${where}: the failure carries no hint:\n      ${shown}`); continue; }
+    if (!/^\s*Page: \S/m.test(message)) { problems.push(`${where}: the failure does not name the page:\n      ${shown}`); continue; }
+    if (/Call log:|Timeout \d+ms exceeded|^\s+at .+:\d+:\d+\)?$/m.test(message)) { problems.push(`${where}: the failure shows a Playwright call log, a raw timeout or a stack trace:\n      ${shown}`); continue; }
     console.log(`  fails as it must: ${scenario.name}\n      ${message.split('\n')[0].trim()}`);
   }
 }
@@ -77,4 +80,4 @@ if (problems.length) {
   console.error(`\n${problems.length} problem(s) in ${count} must-fail scenario(s):\n  ${problems.join('\n  ')}`);
   process.exit(1);
 }
-console.log(`\n${count} must-fail scenarios (${lane}), each failed at its last step with the announced message and a hint${cleaned ? `; ${cleaned} cleanup scenario(s) passed` : ''}.`);
+console.log(`\n${count} must-fail scenarios (${lane}), each failed at its last step with the announced message, the page and a hint${cleaned ? `; ${cleaned} cleanup scenario(s) passed` : ''}.`);

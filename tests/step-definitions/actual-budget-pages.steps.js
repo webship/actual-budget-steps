@@ -5,9 +5,12 @@
 // Experimental), the cards of the reports page and a report, and the formatting settings.
 
 const { When, Then } = require('@cucumber/cucumber');
+const { eventually, ifShown, pageTextLocator } = require('webship-js/tests/step-definitions/webship');
 const h = require('./actual-budget-helpers');
 
-const { friendly } = h;
+const { failure, isTimeout, waitBudget } = h;
+
+const esc = (text) => String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const SIDEBAR = ['Budget', 'Reports', 'Schedules', 'Settings'];
 const SECTIONS = ['General', 'Payees', 'Tags', 'Rules', 'Bank Sync', 'Advanced', 'Experimental'];
@@ -18,13 +21,13 @@ async function goTo(world, name) {
   const page = world.page;
   const sidebar = SIDEBAR.find((n) => h.same(n, name));
   const section = SECTIONS.find((n) => h.same(n, name));
-  if (!sidebar && !section) throw friendly({ message: `The app has no page "${name}".`, hint: `The pages are ${h.listed(SIDEBAR.concat(SECTIONS))}.` });
+  if (!sidebar && !section) throw failure(page, `The app has no page "${name}".`, { found: `the pages ${h.listed(SIDEBAR.concat(SECTIONS))}`, hint: 'Name one of those pages.' });
   if (sidebar) {
-    await h.press(page.getByRole('navigation', { name: 'Sidebar' }).getByRole('link', { name: sidebar, exact: true }).or(page.getByRole('link', { name: sidebar, exact: true })));
+    await h.press(world, page.getByRole('link', { name: sidebar, exact: true }), sidebar);
   } else {
     const settingsNav = page.getByRole('navigation', { name: 'Settings' });
-    if (!(await settingsNav.count())) await h.press(page.getByRole('link', { name: 'Settings', exact: true }));
-    await h.press(page.getByRole('navigation', { name: 'Settings' }).getByRole('link', { name: section, exact: true }));
+    if (!(await settingsNav.count())) await h.press(world, page.getByRole('link', { name: 'Settings', exact: true }), 'Settings');
+    await h.press(world, settingsNav.getByRole('link', { name: section, exact: true }), section);
   }
   const ready = {
     Budget: () => page.getByTestId('budget-table'),
@@ -33,9 +36,10 @@ async function goTo(world, name) {
     Settings: () => page.getByRole('navigation', { name: 'Settings' }),
   }[sidebar] || (() => page.getByRole('heading', { level: 1, name: section }));
   try {
-    await ready().first().waitFor({ state: 'visible', timeout: h.waitFor(world) });
+    await ready().first().waitFor({ state: 'visible', timeout: waitBudget(world, 'page') });
   } catch (err) {
-    throw friendly({ message: `The "${name}" page did not open.`, cause: err, hint: `The browser is at ${page.url()}.` });
+    if (!isTimeout(err)) throw err;
+    throw failure(page, `The "${name}" page did not open.`, { hint: 'The sidebar has Budget, Reports, Schedules and Settings; Settings has the sections.' });
   }
 }
 
@@ -49,7 +53,7 @@ async function goTo(world, name) {
  * Example #4: When I switch to the "Payees" page
  * Example #5: And we switch to the "Rules" page
  */
-When(/^(?:I|we) switch to the "([^"]*)" page$/, async function (name) {
+When(/^(?:I |we )*switch to the "([^"]*)" page$/, async function (name) {
   await goTo(this, name);
 });
 
@@ -57,7 +61,9 @@ When(/^(?:I|we) switch to the "([^"]*)" page$/, async function (name) {
 async function cards(world) {
   const page = world.page;
   if (!(await page.getByRole('heading', { name: 'Net Worth' }).count())) await goTo(world, 'Reports');
-  await page.waitForTimeout(300);
+  // The cards fill in after the page shows.
+  await page.getByRole('heading', { level: 2 }).first().waitFor({ state: 'visible', timeout: waitBudget(world, 'step') });
+  await world.smartSettle();
   return page.getByRole('heading', { level: 2 }).evaluateAll((hs) => hs.map((hd) => {
     let card = hd.parentElement;
     while (card && card.getAttribute('role') !== 'button' && card.tagName !== 'BUTTON' && card.parentElement) card = card.parentElement;
@@ -76,7 +82,7 @@ async function cards(world) {
  */
 Then(/^the reports page should show the "([^"]*)" card$/, async function (title) {
   const all = await cards(this);
-  if (!all.some((c) => h.same(c.title, title))) throw friendly({ message: `The reports page shows no "${title}" card.`, hint: `It shows ${h.listed(all.map((c) => c.title))}.` });
+  if (!all.some((c) => h.same(c.title, title))) throw failure(this.page, `The reports page shows no "${title}" card.`, { found: `the cards ${h.listed(all.map((c) => c.title))}`, hint: 'Use the title of a card as the reports page shows it.' });
 });
 
 /**
@@ -89,15 +95,20 @@ Then(/^the reports page should show the "([^"]*)" card$/, async function (title)
  * Example #5: And the "Net Worth" report card should show "1,000.00"
  */
 Then(/^the "([^"]*)" report card should show "([^"]*)"$/, async function (title, value) {
-  let card;
-  const deadline = Date.now() + h.waitFor(this) / 2;
-  do {
-    card = (await cards(this)).find((c) => h.same(c.title, title));
-    if (card && h.clean(card.text).includes(h.clean(value))) return;
-    await this.page.waitForTimeout(300);
-  } while (Date.now() < deadline);
-  if (!card) throw friendly({ message: `The reports page shows no "${title}" card.`, hint: `It shows ${h.listed((await cards(this)).map((c) => c.title))}.` });
-  throw friendly({ message: `The "${title}" card does not show "${value}".`, hint: `It says: ${card.text.slice(0, 200)}` });
+  const page = this.page;
+  await cards(this);
+  const card = page.getByRole('button')
+    .filter({ has: page.getByRole('heading', { level: 2, name: title, exact: true }) })
+    .filter({ hasText: value });
+  try {
+    await card.first().waitFor({ state: 'visible', timeout: waitBudget(this, 'step') });
+  } catch (err) {
+    if (!isTimeout(err)) throw err;
+    const all = await cards(this);
+    const shown = all.find((c) => h.same(c.title, title));
+    if (!shown) throw failure(page, `The reports page shows no "${title}" card.`, { found: `the cards ${h.listed(all.map((c) => c.title))}`, hint: 'Use the title of a card as the reports page shows it.' });
+    throw failure(page, `The "${title}" card does not show "${value}".`, { found: `"${h.excerpt(shown.text, 200)}"`, hint: 'Amounts show in the budget\'s number format, such as "1,000.00".' });
+  }
 });
 
 /**
@@ -109,17 +120,17 @@ Then(/^the "([^"]*)" report card should show "([^"]*)"$/, async function (title,
  * Example #4: Given I open the "Cash Flow" report from its card
  * Example #5: When we open the "Cash Flow" report from its card
  */
-When(/^(?:I|we) open the "([^"]*)" report from its card$/, async function (title) {
+When(/^(?:I |we )*open the "([^"]*)" report from its card$/, async function (title) {
   const page = this.page;
   const all = await cards(this);
-  if (!all.some((c) => h.same(c.title, title))) throw friendly({ message: `The reports page shows no "${title}" card.`, hint: `It shows ${h.listed(all.map((c) => c.title))}.` });
-  const heading = page.getByRole('heading', { level: 2, name: title, exact: true }).first();
-  await heading.click();
+  if (!all.some((c) => h.same(c.title, title))) throw failure(page, `The reports page shows no "${title}" card.`, { found: `the cards ${h.listed(all.map((c) => c.title))}`, hint: 'Use the title of a card as the reports page shows it.' });
+  await h.press(this, page.getByRole('heading', { level: 2, name: title, exact: true }).first(), title);
   try {
-    await page.waitForURL((u) => /\/reports\/./.test(u.pathname), { timeout: h.waitFor(this) });
-    await page.getByRole('button', { name: 'Back' }).first().waitFor({ state: 'visible', timeout: h.waitFor(this) });
+    await page.waitForURL((u) => /\/reports\/./.test(u.pathname), { timeout: waitBudget(this, 'page') });
+    await page.getByRole('button', { name: 'Back' }).first().waitFor({ state: 'visible', timeout: waitBudget(this, 'step') });
   } catch (err) {
-    throw friendly({ message: `The "${title}" report did not open.`, cause: err, hint: `The browser is at ${page.url()}.` });
+    if (!isTimeout(err)) throw err;
+    throw failure(page, `The "${title}" report did not open.`, { hint: 'A card opens its report when its title is clicked.' });
   }
 });
 
@@ -134,15 +145,14 @@ When(/^(?:I|we) open the "([^"]*)" report from its card$/, async function (title
  */
 Then(/^the report should show "([^"]*)"$/, async function (text) {
   const page = this.page;
-  if (!/\/reports\/./.test(new URL(page.url()).pathname)) throw friendly({ message: 'No report is open.', hint: 'Open one first: `When I open the "Net Worth" report from its card`.' });
-  const deadline = Date.now() + h.waitFor(this) / 2;
-  let body = '';
-  do {
-    body = h.clean(await page.locator('main, body').first().innerText());
-    if (body.toLowerCase().includes(h.clean(text).toLowerCase())) return;
-    await page.waitForTimeout(300);
-  } while (Date.now() < deadline);
-  throw friendly({ message: `The report does not show "${text}".`, hint: `It says: ${body.slice(0, 300)}` });
+  if (!/\/reports\/./.test(new URL(page.url()).pathname)) throw failure(page, 'No report is open.', { hint: 'Open one first: `When I open the "Net Worth" report from its card`.' });
+  try {
+    await pageTextLocator(page, h.clean(text)).waitFor({ state: 'attached', timeout: waitBudget(this, 'step') });
+  } catch (err) {
+    if (!isTimeout(err)) throw err;
+    const body = h.clean(await page.locator('main, body').first().innerText().catch(() => ''));
+    throw failure(page, `The report does not show "${text}".`, { found: `"${h.excerpt(body, 300)}"`, hint: 'Use a label or an amount as the report shows it.' });
+  }
 });
 
 const FORMATS = ['Number format', 'Date format', 'First day of the week'];
@@ -150,10 +160,11 @@ const FORMATS = ['Number format', 'Date format', 'First day of the week'];
 /** The button of a formatting setting (it shows the value chosen). */
 async function formatButton(world, setting) {
   const name = FORMATS.find((f) => h.same(f, setting));
-  if (!name) throw friendly({ message: `There is no setting "${setting}" these steps set.`, hint: `They set ${h.listed(FORMATS)}.` });
+  if (!name) throw failure(world.page, `There is no setting "${setting}" these steps set.`, { found: `the settings ${h.listed(FORMATS)}`, hint: 'Name one of those settings.' });
   await goTo(world, 'General');
+  // The app gives the setting's button no name of its own: it is the button after the setting's label.
   const button = world.page.locator(`xpath=//*[normalize-space(text())="${name}"]/following::button[1]`).first();
-  await button.waitFor({ state: 'visible', timeout: h.waitFor(world) });
+  await button.waitFor({ state: 'visible', timeout: waitBudget(world, 'step') });
   return button;
 }
 
@@ -167,18 +178,27 @@ async function formatButton(world, setting) {
  * Example #4: When I choose "1,000.33" for the formatting option "Number format"
  * Example #5: Given we choose "YYYY-MM-DD" for the formatting option "Date format"
  */
-When(/^(?:I|we) choose "([^"]*)" for the formatting option "([^"]*)"$/, async function (value, setting) {
+When(/^(?:I |we )*choose "([^"]*)" for the formatting option "([^"]*)"$/, async function (value, setting) {
   const button = await formatButton(this, setting);
   if (h.same(await button.innerText(), value)) return;
-  await h.press(button);
-  const choice = this.page.getByRole('menu').last().getByRole('button', { name: value, exact: true });
-  if (!(await choice.count())) {
-    const offered = await this.page.getByRole('menu').last().getByRole('button').allInnerTexts();
+  await h.press(this, button, setting);
+  const menu = this.page.getByRole('menu').last();
+  const choice = menu.getByRole('button', { name: value, exact: true });
+  try {
+    await choice.waitFor({ state: 'visible', timeout: waitBudget(this, 'step') });
+  } catch (err) {
+    if (!isTimeout(err)) throw err;
+    const offered = await menu.getByRole('button').allInnerTexts().catch(() => []);
     await this.page.keyboard.press('Escape');
-    throw friendly({ message: `The "${setting}" setting offers no "${value}".`, hint: `It offers ${h.listed(offered)}.` });
+    throw failure(this.page, `The "${setting}" setting offers no "${value}".`, { found: `the choices ${h.listed(offered)}`, hint: 'Use a choice as its menu shows it.' });
   }
-  await h.press(choice);
-  await this.page.waitForFunction(([el, v]) => el.textContent.trim() === v, [await button.elementHandle(), value], { timeout: h.waitFor(this) }).catch(() => {});
+  await h.press(this, choice, value);
+  try {
+    await button.filter({ hasText: new RegExp(`^\\s*${esc(value)}\\s*$`) }).waitFor({ state: 'visible', timeout: waitBudget(this, 'step') });
+  } catch (err) {
+    if (!isTimeout(err)) throw err;
+    throw failure(this.page, `The "${setting}" setting did not become "${value}".`, { found: `"${h.clean(await button.innerText().catch(() => ''))}"`, hint: 'Settings, General, Formatting.' });
+  }
 });
 
 /**
@@ -193,7 +213,7 @@ When(/^(?:I|we) choose "([^"]*)" for the formatting option "([^"]*)"$/, async fu
 Then(/^the formatting option "([^"]*)" should be "([^"]*)"$/, async function (setting, value) {
   const button = await formatButton(this, setting);
   const shown = h.clean(await button.innerText());
-  if (!h.same(shown, value)) throw friendly({ message: `The "${setting}" setting is "${shown}", not "${value}".`, hint: 'Settings, General, Formatting.' });
+  if (!h.same(shown, value)) throw failure(this.page, `The "${setting}" setting is "${shown}", not "${value}".`, { hint: `Set it first: \`When I choose "${value}" for the formatting option "${setting}"\`.` });
 });
 
 /**
@@ -208,9 +228,13 @@ Then(/^the formatting option "([^"]*)" should be "([^"]*)"$/, async function (se
  */
 Then(/^the settings should show the "([^"]*)" section$/, async function (title) {
   const page = this.page;
-  if (!(await page.getByRole('navigation', { name: 'Settings' }).count())) await goTo(this, 'General');
-  const headings = await page.getByRole('heading', { level: 2 }).allInnerTexts();
-  if (!headings.some((t) => h.same(t, title))) throw friendly({ message: `The settings show no "${title}" section.`, hint: `This settings page shows ${h.listed(headings)}; open another with \`When I switch to the "Advanced" page\`.` });
+  if (!(await ifShown(page.getByRole('navigation', { name: 'Settings' }), this))) await goTo(this, 'General');
+  const headings = page.getByRole('heading', { level: 2 });
+  await eventually(this, () => headings.allInnerTexts(), (all) => all.some((t) => h.same(t, title)), {
+    message: `The settings show no "${title}" section.`,
+    found: (all) => `the sections ${h.listed(all)}`,
+    hint: 'Open another settings page: `When I switch to the "Advanced" page`.',
+  });
 });
 
 module.exports = { goTo };

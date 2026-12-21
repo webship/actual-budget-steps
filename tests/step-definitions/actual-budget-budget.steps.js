@@ -10,16 +10,24 @@
 // `category-name`); a category group is a line of its own with the group's name.
 
 const { When, Then } = require('@cucumber/cucumber');
+const { eventually, ifShown } = require('webship-js/tests/step-definitions/webship');
 const h = require('./actual-budget-helpers');
 
-const { friendly } = h;
+const { failure, isTimeout, waitBudget } = h;
+
+const esc = (text) => String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** Opens the budget page (the sidebar's "Budget") when another page shows. */
 async function budgetPage(world) {
   await h.budgetOpen(world);
   const table = world.page.getByTestId('budget-table');
-  if (!(await table.count())) await h.press(world.page.getByRole('link', { name: 'Budget', exact: true }));
-  await table.waitFor({ state: 'visible', timeout: h.waitFor(world) });
+  if (!(await table.count())) await h.press(world, world.page.getByRole('link', { name: 'Budget', exact: true }), 'Budget');
+  try {
+    await table.waitFor({ state: 'visible', timeout: waitBudget(world, 'page') });
+  } catch (err) {
+    if (!isTimeout(err)) throw err;
+    throw failure(world.page, 'The budget page did not open.', { hint: 'The sidebar\'s "Budget" opens it.' });
+  }
   return table;
 }
 
@@ -42,7 +50,7 @@ async function lines(world) {
 async function categoryRow(world, name) {
   const all = await lines(world);
   const i = all.findIndex((l) => l.kind === 'category' && h.same(l.name, name));
-  if (i < 0) throw friendly({ message: `The budget lists no category "${name}".`, hint: `It lists ${h.listed(all.filter((l) => l.kind === 'category').map((l) => l.name))}.` });
+  if (i < 0) throw failure(world.page, `The budget lists no category "${name}".`, { found: `the categories ${h.listed(all.filter((l) => l.kind === 'category').map((l) => l.name))}`, hint: `Add it first: \`When I add the category "${name}" to the group "…"\`.` });
   return world.page.getByTestId('budget-table').getByTestId('row').nth(i);
 }
 
@@ -50,17 +58,28 @@ async function categoryRow(world, name) {
 async function groupRow(world, name) {
   const all = await lines(world);
   const i = all.findIndex((l) => l.kind === 'group' && h.same(l.name, name));
-  if (i < 0) throw friendly({ message: `The budget lists no category group "${name}".`, hint: `It lists ${h.listed(all.filter((l) => l.kind === 'group').map((l) => l.name))}.` });
+  if (i < 0) throw failure(world.page, `The budget lists no category group "${name}".`, { found: `the groups ${h.listed(all.filter((l) => l.kind === 'group').map((l) => l.name))}`, hint: `Add it first: \`When I add the category group "${name}"\`.` });
   return world.page.getByTestId('budget-table').getByTestId('row').nth(i);
 }
 
-/** The value of a box the app just opened (focused), typed and confirmed with Enter. */
-async function typeInFocused(world, value) {
-  const page = world.page;
-  await page.waitForFunction(() => document.activeElement && document.activeElement.tagName === 'INPUT', null, { timeout: h.waitFor(world) });
-  await page.keyboard.press('ControlOrMeta+a');
-  await page.keyboard.type(value);
-  await page.keyboard.press('Enter');
+/** Types a name into the box the app just opened (it has the focus) and confirms it with Enter; the box goes away. */
+async function typeInOpenedBox(world, value, what) {
+  const box = world.page.locator('input:focus');
+  try {
+    await box.waitFor({ state: 'visible', timeout: waitBudget(world, 'step') });
+  } catch (err) {
+    if (!isTimeout(err)) throw err;
+    throw failure(world.page, `No box opened for ${what}.`, { hint: 'The budget page opens a box for the name once its button or menu item is pressed.' });
+  }
+  await h.typeInto(world, box, value, 'Enter', { name: what, expect: false });
+}
+
+/** The line of a category group (by its title) or of a category (by its name), as a locator a step can wait on. */
+function lineLocator(world, kind, name) {
+  const rows = world.page.getByTestId('budget-table').getByTestId('row');
+  const exact = new RegExp(`^\\s*${esc(name)}\\s*$`, 'i');
+  if (kind === 'category') return rows.filter({ has: world.page.getByTestId('category-name').filter({ hasText: exact }) });
+  return rows.filter({ hasNot: world.page.getByTestId('category-name') }).filter({ has: world.page.getByText(exact) });
 }
 
 /**
@@ -72,15 +91,18 @@ async function typeInFocused(world, value) {
  * Example #4: When I budget "0" for the category "Hobbies"
  * Example #5: And we budget "150.00" for the category "Utilities"
  */
-When(/^(?:I|we) budget "([^"]*)" for the category "([^"]*)"$/, async function (amount, name) {
+When(/^(?:I |we )*budget "([^"]*)" for the category "([^"]*)"$/, async function (amount, name) {
   const row = await categoryRow(this, name);
   const cell = row.getByTestId('budget').first();
-  await cell.click();
+  await h.press(this, cell, `the budgeted amount of ${name}`);
   const input = cell.locator('input').first();
-  await input.waitFor({ state: 'visible', timeout: h.waitFor(this) });
-  await input.fill(String(amount));
-  await input.press('Enter');
-  await this.page.waitForFunction((el) => !el.querySelector('input'), await cell.elementHandle(), { timeout: h.waitFor(this) }).catch(() => {});
+  await h.typeInto(this, input, String(amount), 'Enter', { name: `the budgeted amount of ${name}`, expect: false });
+  try {
+    await input.waitFor({ state: 'detached', timeout: waitBudget(this, 'step') });
+  } catch (err) {
+    if (!isTimeout(err)) throw err;
+    throw failure(this.page, `The budgeted amount of "${name}" was not saved.`, { found: `the box still holds "${await input.inputValue().catch(() => '')}"`, hint: 'Type an amount, such as "300.00".' });
+  }
 });
 
 const COLUMNS = { budgeted: 'budget', spent: 'category-month-spent', balance: 'balance' };
@@ -96,15 +118,13 @@ const COLUMNS = { budgeted: 'budget', spent: 'category-month-spent', balance: 'b
  */
 Then(/^the category "([^"]*)" should have "([^"]*)" (budgeted|spent|as balance)$/, async function (name, amount, what) {
   const column = COLUMNS[what.replace('as ', '')];
-  let shown = '';
-  const deadline = Date.now() + 5000;
-  do {
-    const row = await categoryRow(this, name);
-    shown = h.clean(await row.getByTestId(column).first().innerText());
-    if (h.sameAmount(shown, amount)) return;
-    await this.page.waitForTimeout(250);
-  } while (Date.now() < deadline);
-  throw friendly({ message: `The category "${name}" has ${shown} ${what}, not ${amount}.`, hint: `The budget page shows ${await h.selectedMonth(this)}.` });
+  const row = await categoryRow(this, name);
+  const cell = row.getByTestId(column).first();
+  await eventually(this, async () => h.clean(await cell.innerText()), (shown) => h.sameAmount(shown, amount), {
+    message: `The category "${name}" does not have ${amount} ${what}.`,
+    found: (shown) => `${shown} ${what}`,
+    hint: `The budget page shows ${await h.selectedMonth(this)}; move it with \`When I go to the next month of the budget\`.`,
+  });
 });
 
 /** The summary of the month the page shows: { label: 'To Budget'|'Overbudgeted', amount }. */
@@ -129,14 +149,11 @@ async function toBudget(world) {
  * Example #5: And the amount to budget should be "250"
  */
 Then(/^the amount to budget should be "([^"]*)"$/, async function (amount) {
-  let s;
-  const deadline = Date.now() + 5000;
-  do {
-    s = await toBudget(this);
-    if (h.sameAmount(s.amount, amount)) return;
-    await this.page.waitForTimeout(250);
-  } while (Date.now() < deadline);
-  throw friendly({ message: `The amount to budget is ${s.amount || '(none)'}, not ${amount}.`, hint: `The month's summary says: ${s.text.slice(0, 200)}` });
+  await eventually(this, () => toBudget(this), (s) => h.sameAmount(s.amount, amount), {
+    message: `The amount to budget is not ${amount}.`,
+    found: (s) => (s ? `${s.amount || '(none)'}; the month's summary says "${h.excerpt(s.text, 200)}"` : '(none)'),
+    hint: 'The month\'s summary at the top of the budget page shows it.',
+  });
 });
 
 /**
@@ -148,27 +165,25 @@ Then(/^the amount to budget should be "([^"]*)"$/, async function (amount) {
  * Example #4: When I go to this month of the budget
  * Example #5: And we go to the previous month of the budget
  */
-When(/^(?:I|we) go to (the next|the previous|this) month of the budget$/, async function (which) {
+When(/^(?:I |we )*go to (the next|the previous|this) month of the budget$/, async function (which) {
   await budgetPage(this);
   const before = await h.selectedMonth(this);
   let want;
   if (which === 'this') {
     want = h.monthOf(0);
     if (before === want) return;
-    await h.press(this.page.getByTitle('Today').or(this.page.getByRole('button', { name: 'Today' })));
+    await h.press(this, this.page.getByTitle('Today').or(this.page.getByRole('button', { name: 'Today' })), 'Today');
   } else {
     const [y, m] = before.split('-').map(Number);
     const d = new Date(y, m - 1 + (which === 'the next' ? 1 : -1), 1);
     want = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-    await h.press(this.page.getByTitle(which === 'the next' ? 'Next month' : 'Previous month'));
+    await h.press(this, this.page.getByTitle(which === 'the next' ? 'Next month' : 'Previous month'), which === 'the next' ? 'Next month' : 'Previous month');
   }
   try {
-    await this.page.waitForFunction((w) => {
-      const el = document.querySelector('[data-testid=selected-budget-month]');
-      return el && el.getAttribute('data-month') === w;
-    }, want, { timeout: h.waitFor(this) });
+    await this.page.locator(`[data-testid=selected-budget-month][data-month="${want}"]`).first().waitFor({ state: 'attached', timeout: waitBudget(this, 'step') });
   } catch (err) {
-    throw friendly({ message: `The budget page did not move to ${want}.`, cause: err, hint: `It shows ${await h.selectedMonth(this)}; the month bar strikes out the months outside the budget.` });
+    if (!isTimeout(err)) throw err;
+    throw failure(this.page, `The budget page did not move to ${want}.`, { found: `the month ${await h.selectedMonth(this)}`, hint: 'The month bar strikes out the months outside the budget.' });
   }
 });
 
@@ -186,16 +201,55 @@ Then(/^the budget should show (?:(this|next|last) month|the month "(\d{4}-\d{2})
   await budgetPage(this);
   const want = month || h.monthOf({ this: 0, next: 1, last: -1 }[which]);
   const shown = await h.selectedMonth(this);
-  if (shown !== want) throw friendly({ message: `The budget page shows ${shown}, not ${want}.`, hint: 'Move it with `When I go to the next month of the budget`.' });
+  if (shown !== want) throw failure(this.page, `The budget page shows ${shown}, not ${want}.`, { hint: 'Move it with `When I go to the next month of the budget`.' });
 });
 
 /** Opens the menu of a category's balance (the balance cell of the month). */
 async function balanceMenu(world, name) {
   const row = await categoryRow(world, name);
-  await h.press(row.getByTestId('balance').first().getByRole('button'));
+  await h.press(world, row.getByTestId('balance').first().getByRole('button'), `the balance of ${name}`);
   const menu = world.page.getByRole('menu').last();
-  await menu.waitFor({ state: 'visible', timeout: h.waitFor(world) });
-  return menu;
+  const on = menu.getByRole('button', { name: 'Remove overspending rollover' });
+  const off = menu.getByRole('button', { name: 'Rollover overspending' });
+  try {
+    await on.or(off).first().waitFor({ state: 'visible', timeout: waitBudget(world, 'step') });
+  } catch (err) {
+    if (!isTimeout(err)) throw err;
+    throw failure(world.page, `The balance menu of the category "${name}" offers no overspending rollover.`, { found: `the menu items ${h.listed(await menu.getByRole('button').allInnerTexts().catch(() => []))}`, hint: 'The menu of a category\'s balance has it in each month.' });
+  }
+  return { menu, on, off };
+}
+
+/** Closes a menu with Escape and waits until it has gone. */
+async function closeMenu(world, menu) {
+  await world.page.keyboard.press('Escape');
+  await menuGone(world, menu);
+}
+
+/** Whether a category rolls its overspending over: its balance menu offers to remove the rollover (opened, read, closed). */
+async function rollsOver(world, name) {
+  const { menu, on } = await balanceMenu(world, name);
+  const rolls = await on.isVisible();
+  await closeMenu(world, menu);
+  return rolls;
+}
+
+/** Waits until the rollover of a category is on or off: the menu shows the change a moment after it is made. */
+async function rolloverBecomes(world, name, wanted) {
+  await eventually(world, () => rollsOver(world, name), (rolls) => rolls === wanted, {
+    message: `The category "${name}" ${wanted ? 'does not roll' : 'still rolls'} over its overspending.`,
+    found: (rolls) => (rolls ? 'its balance menu offers "Remove overspending rollover"' : 'its balance menu offers "Rollover overspending"'),
+    hint: `The month shown is ${await h.selectedMonth(world)}; the rollover is set per month and carries on to the months after.`,
+  });
+}
+
+async function menuGone(world, menu) {
+  try {
+    await menu.waitFor({ state: 'detached', timeout: waitBudget(world, 'step') });
+  } catch (err) {
+    if (!isTimeout(err)) throw err;
+    throw failure(world.page, 'The menu stayed open.', { hint: 'A menu closes once an item is pressed, or with Escape.' });
+  }
 }
 
 /**
@@ -209,14 +263,20 @@ async function balanceMenu(world, name) {
  * Example #4: When we turn off the overspending rollover of the category "Hobbies"
  * Example #5: Given I turn on the overspending rollover of the category "Transport"
  */
-When(/^(?:I|we) turn (on|off) the overspending rollover of the category "([^"]*)"$/, async function (how, name) {
-  const menu = await balanceMenu(this, name);
-  const on = menu.getByRole('button', { name: 'Rollover overspending' });
-  const off = menu.getByRole('button', { name: 'Remove overspending rollover' });
-  if (how === 'on' && (await on.count())) await h.press(on);
-  else if (how === 'off' && (await off.count())) await h.press(off);
-  else await this.page.keyboard.press('Escape');
-  await menu.waitFor({ state: 'detached', timeout: h.waitFor(this) }).catch(() => {});
+When(/^(?:I |we )*turn (on|off) the overspending rollover of the category "([^"]*)"$/, async function (how, name) {
+  // The menu offers to turn it on when it is off, and to remove it when it is on.
+  const { menu, on: isOn, off: isOff } = await balanceMenu(this, name);
+  if (how === 'on' && (await isOff.isVisible())) {
+    await h.press(this, isOff, 'Rollover overspending');
+    await menuGone(this, menu);
+  } else if (how === 'off' && (await isOn.isVisible())) {
+    await h.press(this, isOn, 'Remove overspending rollover');
+    await menuGone(this, menu);
+  } else {
+    await closeMenu(this, menu);
+    return;
+  }
+  await rolloverBecomes(this, name, how === 'on');
 });
 
 /**
@@ -230,11 +290,7 @@ When(/^(?:I|we) turn (on|off) the overspending rollover of the category "([^"]*)
  * Example #5: And the category "Hobbies" should not roll over overspending
  */
 Then(/^the category "([^"]*)" should (roll|not roll) over overspending$/, async function (name, how) {
-  const menu = await balanceMenu(this, name);
-  const on = (await menu.getByRole('button', { name: 'Remove overspending rollover' }).count()) > 0;
-  await this.page.keyboard.press('Escape');
-  await menu.waitFor({ state: 'detached', timeout: h.waitFor(this) }).catch(() => {});
-  if (on !== (how === 'roll')) throw friendly({ message: `The category "${name}" ${on ? 'rolls' : 'does not roll'} over its overspending.`, hint: `The month shown is ${await h.selectedMonth(this)}; the rollover is set per month and carries on to the months after.` });
+  await rolloverBecomes(this, name, how === 'roll');
 });
 
 /**
@@ -246,20 +302,26 @@ Then(/^the category "([^"]*)" should (roll|not roll) over overspending$/, async 
  * Example #4: Given we add the category group "Car"
  * Example #5: When I add the category group "Giving"
  */
-When(/^(?:I|we) add the category group "([^"]*)"$/, async function (name) {
+When(/^(?:I |we )*add the category group "([^"]*)"$/, async function (name) {
   await budgetPage(this);
-  await h.press(this.page.getByRole('button', { name: 'Add group' }));
-  await typeInFocused(this, name);
-  await groupRowWait(this, name);
+  await h.press(this, this.page.getByRole('button', { name: 'Add group' }), 'Add group');
+  await typeInOpenedBox(this, name, 'the new group');
+  await lineWait(this, 'group', name);
 });
 
-async function groupRowWait(world, name) {
-  const deadline = Date.now() + h.waitFor(world);
-  while (Date.now() < deadline) {
-    if ((await lines(world)).some((l) => l.kind === 'group' && h.same(l.name, name))) return;
-    await world.page.waitForTimeout(200);
+/** Waits for the line of a group or a category; on a miss, fails with the ones the budget lists. */
+async function lineWait(world, kind, name, group) {
+  try {
+    await lineLocator(world, kind, name).first().waitFor({ state: 'attached', timeout: waitBudget(world, 'step') });
+  } catch (err) {
+    if (!isTimeout(err)) throw err;
+    if (kind === 'group') await groupRow(world, name);
+    else await categoryRow(world, name);
   }
-  await groupRow(world, name);
+  if (kind === 'category' && group) {
+    const hit = (await lines(world)).find((l) => l.kind === 'category' && h.same(l.name, name));
+    if (hit && !h.same(hit.group, group)) throw failure(world.page, `The category "${name}" was added to the group "${hit.group}", not "${group}".`, { hint: 'Each group has its own "Add category" button.' });
+  }
 }
 
 /**
@@ -271,24 +333,15 @@ async function groupRowWait(world, name) {
  * Example #4: Given we add the category "Insurance" to the group "Home"
  * Example #5: When I add the category "Gifts" to the group "Usual Expenses"
  */
-When(/^(?:I|we) add the category "([^"]*)" to the group "([^"]*)"$/, async function (name, group) {
+When(/^(?:I |we )*add the category "([^"]*)" to the group "([^"]*)"$/, async function (name, group) {
   const row = await groupRow(this, group);
-  await row.hover();
-  // The button shows while the pointer is over the group's line.
-  await row.locator('button[aria-label="Add category"]').first().evaluate((b) => b.click());
-  await typeInFocused(this, name);
+  // The button shows while the pointer is over the group's title: hover it, then click, as a person does.
+  await row.getByText(new RegExp(`^\\s*${esc(group)}\\s*$`, 'i')).first().hover();
+  await h.press(this, row.getByRole('button', { name: 'Add category' }), `Add category of ${group}`);
+  await typeInOpenedBox(this, name, 'the new category');
   await this.page.keyboard.press('Escape');
-  await categoryRowWait(this, name, group);
+  await lineWait(this, 'category', name, group);
 });
-
-async function categoryRowWait(world, name, group) {
-  const deadline = Date.now() + h.waitFor(world);
-  while (Date.now() < deadline) {
-    if ((await lines(world)).some((l) => l.kind === 'category' && h.same(l.name, name) && (!group || h.same(l.group, group)))) return;
-    await world.page.waitForTimeout(200);
-  }
-  await categoryRow(world, name);
-}
 
 /**
  * Renames a category or a category group (its menu's "Rename": right-click on its name).
@@ -299,14 +352,13 @@ async function categoryRowWait(world, name, group) {
  * Example #4: When we rename the category group "Everyday" to "Day to Day"
  * Example #5: Given I rename the category "Transport" to "Travel"
  */
-When(/^(?:I|we) rename the category (group )?"([^"]*)" to "([^"]*)"$/, async function (isGroup, name, to) {
+When(/^(?:I |we )*rename the category (group )?"([^"]*)" to "([^"]*)"$/, async function (isGroup, name, to) {
   const row = isGroup ? await groupRow(this, name) : await categoryRow(this, name);
   const target = isGroup ? row.getByText(name, { exact: true }).first() : row.getByTestId('category-name');
-  await target.click({ button: 'right' });
-  await h.press(this.page.getByRole('menu').last().getByRole('button', { name: 'Rename' }));
-  await typeInFocused(this, to);
-  if (isGroup) await groupRowWait(this, to);
-  else await categoryRowWait(this, to);
+  await h.press(this, target, name, { button: 'right' });
+  await h.press(this, this.page.getByRole('menu').last().getByRole('button', { name: 'Rename' }), 'Rename');
+  await typeInOpenedBox(this, to, `the new name of ${name}`);
+  await lineWait(this, isGroup ? 'group' : 'category', to);
 });
 
 /**
@@ -319,22 +371,26 @@ When(/^(?:I|we) rename the category (group )?"([^"]*)" to "([^"]*)"$/, async fun
  * Example #4: When we remove the category group "Pets" from the budget
  * Example #5: Given I remove the category "Gifts" from the budget
  */
-When(/^(?:I|we) remove the category (group )?"([^"]*)" from the budget$/, async function (isGroup, name) {
+When(/^(?:I |we )*remove the category (group )?"([^"]*)" from the budget$/, async function (isGroup, name) {
   const row = isGroup ? await groupRow(this, name) : await categoryRow(this, name);
   const target = isGroup ? row.getByText(name, { exact: true }).first() : row.getByTestId('category-name');
-  await target.click({ button: 'right' });
-  await h.press(this.page.getByRole('menu').last().getByRole('button', { name: 'Delete' }));
-  const deadline = Date.now() + h.waitFor(this);
-  while (Date.now() < deadline) {
-    const all = await lines(this);
-    if (!all.some((l) => l.kind === (isGroup ? 'group' : 'category') && h.same(l.name, name))) return;
-    const dialog = this.page.getByRole('dialog');
-    if (await dialog.count()) {
-      throw friendly({ message: `Deleting the category${isGroup ? ' group' : ''} "${name}" asks where its money goes.`, hint: `The dialog says: ${h.clean(await dialog.last().innerText()).slice(0, 200)}` });
-    }
-    await this.page.waitForTimeout(200);
+  await h.press(this, target, name, { button: 'right' });
+  await h.press(this, this.page.getByRole('menu').last().getByRole('button', { name: 'Delete' }), 'Delete');
+  // Either the line goes, or the app asks where the category's money goes.
+  const line = lineLocator(this, isGroup ? 'group' : 'category', name);
+  const dialog = this.page.getByRole('dialog');
+  const gone = line.first().waitFor({ state: 'detached', timeout: waitBudget(this, 'step') }).then(() => 'gone');
+  const asked = dialog.first().waitFor({ state: 'visible', timeout: waitBudget(this, 'step') }).then(() => 'asked');
+  let outcome;
+  try {
+    outcome = await Promise.any([gone, asked]);
+  } catch (err) {
+    outcome = 'stayed';
   }
-  throw friendly({ message: `The category${isGroup ? ' group' : ''} "${name}" was not deleted.`, hint: 'Is it the income group, or a category the app keeps?' });
+  if (outcome === 'asked' && (await line.count())) {
+    throw failure(this.page, `Deleting the category${isGroup ? ' group' : ''} "${name}" asks where its money goes.`, { found: `the dialog says "${h.excerpt(await dialog.last().innerText(), 200)}"`, hint: 'Move its transactions to another category first.' });
+  }
+  if (outcome === 'stayed') throw failure(this.page, `The category${isGroup ? ' group' : ''} "${name}" was not deleted.`, { hint: 'Is it the income group, or a category the app keeps?' });
 });
 
 /**
@@ -352,10 +408,10 @@ Then(/^the budget should (list|not list) the category (group )?"([^"]*)"(?: in t
   const hit = all.find((l) => l.kind === kind && h.same(l.name, name));
   const names = all.filter((l) => l.kind === kind).map((l) => (kind === 'category' ? `${l.name} (${l.group})` : l.name));
   if (how === 'list') {
-    if (!hit) throw friendly({ message: `The budget lists no category${isGroup ? ' group' : ''} "${name}".`, hint: `It lists ${h.listed(names)}.` });
-    if (group && !h.same(hit.group, group)) throw friendly({ message: `The category "${name}" is in the group "${hit.group}", not "${group}".`, hint: `It lists ${h.listed(names)}.` });
+    if (!hit) throw failure(this.page, `The budget lists no category${isGroup ? ' group' : ''} "${name}".`, { found: h.listed(names), hint: 'Use the name the budget page shows.' });
+    if (group && !h.same(hit.group, group)) throw failure(this.page, `The category "${name}" is in the group "${hit.group}", not "${group}".`, { found: h.listed(names), hint: 'Each category is listed under its group.' });
   } else if (hit) {
-    throw friendly({ message: `The budget lists the category${isGroup ? ' group' : ''} "${name}".`, hint: kind === 'category' ? `It is in the group "${hit.group}".` : 'It is still there.' });
+    throw failure(this.page, `The budget lists the category${isGroup ? ' group' : ''} "${name}".`, { found: kind === 'category' ? `it is in the group "${hit.group}"` : 'it is still there', hint: `Remove it first: \`When I remove the category${isGroup ? ' group' : ''} "${name}" from the budget\`.` });
   }
 });
 

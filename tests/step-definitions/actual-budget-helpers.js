@@ -13,7 +13,9 @@
 //   - amounts are compared as numbers ("1500" and "1,500.00" are the same amount), in the number format the
 //     budget shows.
 
-const { friendly } = require('webship-js/tests/step-definitions/webship');
+const {
+  friendly, failure, isTimeout, excerpt, waitBudget, clickLocator, typeLocator, ifShown, resolveUser,
+} = require('webship-js/tests/step-definitions/webship');
 
 // ---------------------------------------------------------------------------
 // Text and amounts
@@ -61,12 +63,10 @@ function sameAmount(shown, wanted) {
 // ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
-
-/** How long a step waits for the app (milliseconds): worldParameters.budgetApp.wait seconds, 30 by default. */
-function waitFor(world) {
-  const s = (world.parameters && world.parameters.budgetApp) || {};
-  return Number(s.wait || 30) * 1000;
-}
+//
+// Every wait length is webship-js's waitBudget(world, kind): `lookup` for an element a step is about to act on,
+// `step` for what a step waits to see after an action, `page` for a page or a budget to open
+// (worldParameters.timeouts, WEBSHIP_WAIT_LOOKUP / _STEP / _PAGE).
 
 /** The address of the app (the launch URL), with a path. */
 function appUrl(world, p = '/') {
@@ -74,14 +74,15 @@ function appUrl(world, p = '/') {
   return `${base}${p.startsWith('/') ? '' : '/'}${p}`;
 }
 
-/** An account of worldParameters.users, by its handle: { password }. Fails with the handles there are. */
+/** An account of worldParameters.users, by its handle: { handle, password }. Fails with the handles there are. */
 function account(world, handle) {
-  const users = (world.parameters && world.parameters.users) || {};
-  if (users[handle]) return users[handle];
-  throw friendly({
-    message: `There is no account "${handle}" in worldParameters.users.`,
-    hint: `The accounts are ${listed(Object.keys(users))}. The server has one password; each handle names who uses it (cucumber.js, BUDGET_<HANDLE>_PASSWORD).`,
-  });
+  return resolveUser(world, handle);
+}
+
+/** How long the first-run welcome notice is looked for (ms): worldParameters.budgetApp.notice, 2000 by default. */
+function noticeWait(world) {
+  const s = (world.parameters && world.parameters.budgetApp) || {};
+  return Number(process.env.BUDGET_APP_NOTICE_WAIT || s.notice || 2000);
 }
 
 // ---------------------------------------------------------------------------
@@ -132,60 +133,51 @@ async function deleteServerFile(world, fileId) {
 // The app
 // ---------------------------------------------------------------------------
 
-/**
- * Clicks a button the way a person does. The app's buttons re-render as they take focus: when a real click keeps
- * missing a button that is there, it is clicked in one browser task instead, as the app's own tests do.
- */
-async function press(locator) {
-  const target = locator.first();
-  await target.waitFor({ state: 'visible' });
-  try {
-    await target.click({ timeout: 5000 });
-  } catch (err) {
-    if (!(await target.count())) throw err;
-    await target.evaluate((el) => el.click());
-  }
+/** Clicks a button the way a person does (webship-js's clickLocator: no in-page click; a failure says why). */
+async function press(world, locator, name, options = {}) {
+  await clickLocator(world.page, locator, name || 'the button', { world, timeout: waitBudget(world, 'step'), ...options });
 }
 
-/** Types into an input the way a person does: selects what is there, types, and leaves it with Tab. */
-async function typeInto(world, input, value, leave = 'Tab') {
-  await input.waitFor({ state: 'visible' });
-  if (await input.inputValue().catch(() => '')) await input.selectText();
-  await input.pressSequentially(String(value));
-  if (leave) await world.page.keyboard.press(leave);
+/**
+ * Types into a box the way a person does (webship-js's typeLocator): selects what is there, types key by key,
+ * leaves it with a key (Tab by default), then checks what the box holds (`expect`; false for a box that goes away).
+ */
+async function typeInto(world, input, value, leave = 'Tab', options = {}) {
+  await typeLocator(world.page, input, String(value), { world, leave, ...options });
 }
 
 /** Waits until the sign-in is over: the files list, the first-run welcome or an open budget shows. */
 async function signedIn(world) {
   const page = world.page;
+  const app = page.getByRole('grid', { name: 'Budget files' })
+    .or(page.getByRole('button', { name: 'Start budgeting' }))
+    .or(page.getByTestId('budget-name'));
   try {
-    await page.waitForFunction(() => {
-      if (/\/(login|bootstrap)\b/.test(location.pathname)) return false;
-      return Boolean(document.querySelector('[role=grid][aria-label="Budget files"]')
-        || [...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Start budgeting')
-        || document.querySelector('[data-testid=budget-name]'));
-    }, null, { timeout: waitFor(world) });
+    await app.first().waitFor({ state: 'visible', timeout: waitBudget(world, 'page') });
   } catch (err) {
+    if (!isTimeout(err)) throw err;
     const message = clean(await page.locator('form, [role=main], body').first().innerText().catch(() => ''));
     if (/too-many-requests/i.test(message)) {
-      throw friendly({ message: 'The server refused the sign-in: too many requests.', cause: err, hint: 'After five wrong passwords from one address the server refuses every sign-in from it for 15 minutes. Wait, and run the scenarios with a wrong password (@refused-sign-in) less often.' });
+      throw failure(page, 'The server refused the sign-in: too many requests.', { found: `"${excerpt(message, 200)}"`, hint: 'After five wrong passwords from one address the server refuses every sign-in from it for 15 minutes. Wait, and run the scenarios with a wrong password (@refused-sign-in) less often.' });
     }
-    throw friendly({ message: 'The app did not open after signing in.', cause: err, hint: `The browser is at ${page.url()}. The page says: ${message.slice(0, 200)}` });
+    throw failure(page, 'The app did not open after signing in.', { found: `"${excerpt(message, 200)}"`, hint: 'Check the password of the account in cucumber.js (worldParameters.users).' });
   }
 }
 
 /** The first-run welcome notice ("Welcome to …! Take the tour") covers the bottom right corner: a person closes it. */
 async function closeWelcome(world) {
   const notice = world.page.getByRole('alert').filter({ hasText: 'Take the tour' });
-  if (await notice.count()) await press(notice.getByRole('button', { name: 'Close' }));
+  // Optional: it shows on some opens only, so it is looked for briefly (worldParameters.budgetApp.notice).
+  await ifShown(notice, noticeWait(world), (shown) => press(world, shown.getByRole('button', { name: 'Close' }), 'Close'));
 }
 
 /** Waits until a budget is open (its name in the sidebar). */
 async function budgetOpen(world) {
   try {
-    await world.page.getByTestId('budget-name').waitFor({ state: 'visible', timeout: waitFor(world) });
+    await world.page.getByTestId('budget-name').waitFor({ state: 'visible', timeout: waitBudget(world, 'page') });
   } catch (err) {
-    throw friendly({ message: 'No budget is open.', cause: err, hint: `Open one first: \`When I open the budget file "…"\` or \`When I start a new budget file "…"\`. The browser is at ${world.page.url()}.` });
+    if (!isTimeout(err)) throw err;
+    throw failure(world.page, 'No budget is open.', { hint: 'Open one first: `When I open the budget file "…"` or `When I start a new budget file "…"`.' });
   }
 }
 
@@ -193,22 +185,30 @@ async function budgetOpen(world) {
 async function filesList(world) {
   const page = world.page;
   const grid = page.getByRole('grid', { name: 'Budget files' });
-  if (!(await grid.count()) && (await page.getByTestId('budget-name').count())) {
-    await press(page.getByTestId('budget-name'));
-    await press(page.getByRole('menu').getByRole('button', { name: 'Switch file' }));
+  const budgetName = page.getByTestId('budget-name');
+  const welcome = page.getByRole('button', { name: 'Start budgeting' });
+  try {
+    await grid.or(budgetName).or(welcome).first().waitFor({ state: 'visible', timeout: waitBudget(world, 'page') });
+  } catch (err) {
+    if (!isTimeout(err)) throw err;
+    throw failure(page, 'The budget files list is not shown.', { hint: 'Sign in first: `When I sign in to the budget server as "administrator"`.' });
+  }
+  if (!(await grid.isVisible()) && (await budgetName.isVisible())) {
+    await press(world, budgetName, 'the budget menu');
+    await press(world, page.getByRole('menu').getByRole('button', { name: 'Switch file' }), 'Switch file');
   }
   try {
-    await grid.waitFor({ state: 'visible', timeout: waitFor(world) });
+    await grid.waitFor({ state: 'visible', timeout: waitBudget(world, 'page') });
   } catch (err) {
-    const welcome = await page.getByRole('button', { name: 'Start budgeting' }).count();
-    throw friendly({
-      message: 'The budget files list is not shown.',
-      cause: err,
-      hint: welcome ? 'The server holds no budget file yet: the first-run welcome shows instead.' : `Sign in first (\`When I sign in to the budget server as "administrator"\`). The browser is at ${page.url()}.`,
+    if (!isTimeout(err)) throw err;
+    const first = await welcome.isVisible();
+    throw failure(page, 'The budget files list is not shown.', {
+      found: first ? 'the first-run welcome ("Start budgeting")' : undefined,
+      hint: first ? 'The server holds no budget file yet: start one with `When I start a new budget file "…"`.' : 'Sign in first: `When I sign in to the budget server as "administrator"`.',
     });
   }
-  // The list fills in from the server a moment after it shows.
-  await page.waitForFunction(() => document.querySelectorAll('[role=grid][aria-label="Budget files"] [role=row]').length > 0, null, { timeout: waitFor(world) }).catch(() => {});
+  // The list fills in from the server a moment after it shows; a server with no file leaves it empty.
+  await ifShown(grid.getByRole('row').first(), waitBudget(world, 'step'));
   return grid;
 }
 
@@ -219,9 +219,8 @@ async function fileNames(grid) {
 
 /** A link of the sidebar's account list: { name, balance, link }; null when not there. */
 async function sidebarAccount(world, name) {
-  const nav = world.page.getByRole('navigation', { name: 'Sidebar' });
-  const scope = (await nav.count()) ? nav : world.page;
-  const links = scope.locator('a[href^="/accounts/"]');
+  // The sidebar has no landmark of its own: its account links are the page's links to /accounts/….
+  const links = world.page.locator('a[href^="/accounts/"]');
   const all = await links.evaluateAll((els) => els.map((a) => ({ href: a.getAttribute('href'), text: a.innerText.replace(/\s+/g, ' ').trim() })));
   const hit = all.findIndex((l) => l.text.toLowerCase().startsWith(clean(name).toLowerCase() + ' ') || same(l.text, name));
   if (hit < 0) return { found: null, names: all.map((l) => l.text) };
@@ -232,7 +231,10 @@ async function sidebarAccount(world, name) {
 /** Shows the closed accounts in the sidebar ("Closed accounts…"), when there are any. */
 async function showClosedAccounts(world) {
   const button = world.page.getByRole('button', { name: /^Closed accounts/ });
-  if ((await button.count()) && /…|\.\.\./.test(await button.first().innerText())) await press(button);
+  // Optional: the button shows only when the budget has closed accounts.
+  await ifShown(button, world, async (shown) => {
+    if (/…|\.\.\./.test(await shown.innerText())) await press(world, shown, 'Closed accounts');
+  });
 }
 
 /** The month the budget page shows (YYYY-MM), from its month bar. */
@@ -248,8 +250,8 @@ function monthOf(offset) {
 }
 
 module.exports = {
-  friendly, clean, same, listed, cents, sameAmount,
-  waitFor, appUrl, account,
+  friendly, failure, isTimeout, excerpt, waitBudget, clean, same, listed, cents, sameAmount,
+  appUrl, account, noticeWait,
   serverFiles, deleteServerFile, serverToken,
   press, typeInto, signedIn, closeWelcome, budgetOpen, filesList, fileNames, sidebarAccount, showClosedAccounts,
   selectedMonth, monthOf,
