@@ -11,15 +11,19 @@
 const { When, Then } = require('@cucumber/cucumber');
 const h = require('./actual-budget-helpers');
 const nav = require('./actual-budget-pages.steps');
+const { eventually, ifShown, chooseOption, clickLocator } = require('webship-js/tests/step-definitions/webship');
 
-const { friendly } = h;
+const { failure, isTimeout, waitBudget } = h;
+
+const esc = (text) => String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** The lines of the list of the page shown: their text, and the text of each cell by its test hook. */
 async function tableRows(world) {
   const table = world.page.getByTestId('table').first();
-  await table.waitFor({ state: 'visible', timeout: h.waitFor(world) });
-  // The list fills in a moment after it shows.
-  await world.page.waitForTimeout(300);
+  await table.waitFor({ state: 'visible', timeout: waitBudget(world, 'page') });
+  // The list fills in a moment after it shows; an empty list is a real state, and the caller says what it misses.
+  await ifShown(table.getByTestId('row').first(), waitBudget(world, 'step'));
+  await world.smartSettle();
   return table.getByTestId('row').evaluateAll((rows) => rows.map((r) => {
     const cells = {};
     for (const c of r.querySelectorAll('[data-testid]')) cells[c.dataset.testid] = c.innerText.replace(/\s+/g, ' ').trim();
@@ -46,7 +50,7 @@ async function payees(world) {
 Then(/^the payees list should (show|not show) "([^"]*)"$/, async function (how, name) {
   const all = await payees(this);
   const shown = all.some((p) => h.same(p.name, name));
-  if ((how === 'show') !== shown) throw friendly({ message: `The payees list ${shown ? 'shows' : 'does not show'} "${name}".`, hint: `It lists ${h.listed(all.map((p) => p.name))}.` });
+  if ((how === 'show') !== shown) throw failure(this.page, `The payees list ${shown ? 'shows' : 'does not show'} "${name}".`, { found: `the payees ${h.listed(all.map((p) => p.name))}`, hint: 'A payee is made when a transaction names it.' });
 });
 
 /**
@@ -59,22 +63,20 @@ Then(/^the payees list should (show|not show) "([^"]*)"$/, async function (how, 
  * Example #4: Given we rename the payee "Market Stall" to "Farmers Market"
  * Example #5: When I rename the payee "City Transit" to "City Buses"
  */
-When(/^(?:I|we) rename the payee "([^"]*)" to "([^"]*)"$/, async function (name, to) {
+When(/^(?:I |we )*rename the payee "([^"]*)" to "([^"]*)"$/, async function (name, to) {
   const all = await payees(this);
   const i = all.findIndex((p) => h.same(p.name, name));
-  if (i < 0) throw friendly({ message: `The payees list has no payee "${name}".`, hint: `It lists ${h.listed(all.map((p) => p.name))}.` });
-  const row = this.page.getByTestId('table').getByTestId('row').nth(i);
-  await row.getByText(all[i].name, { exact: true }).first().click();
-  const input = row.locator('input').first();
-  await input.waitFor({ state: 'visible', timeout: h.waitFor(this) });
-  await input.fill(to);
-  await input.press('Enter');
-  const deadline = Date.now() + h.waitFor(this);
-  while (Date.now() < deadline) {
-    if ((await payees(this)).some((p) => h.same(p.name, to))) return;
-    await this.page.waitForTimeout(200);
+  if (i < 0) throw failure(this.page, `The payees list has no payee "${name}".`, { found: `the payees ${h.listed(all.map((p) => p.name))}`, hint: 'Use the name the payees list shows.' });
+  const rows = this.page.getByTestId('table').getByTestId('row');
+  const row = rows.nth(i);
+  await h.press(this, row.getByText(all[i].name, { exact: true }).first(), name);
+  await h.typeInto(this, row.locator('input').first(), to, 'Enter', { name: `the name of ${name}`, expect: false });
+  try {
+    await rows.filter({ has: this.page.getByText(to, { exact: true }) }).first().waitFor({ state: 'attached', timeout: waitBudget(this, 'step') });
+  } catch (err) {
+    if (!isTimeout(err)) throw err;
+    throw failure(this.page, `The payee "${name}" was not renamed to "${to}".`, { hint: 'A name the list has already merges the two payees after a question.' });
   }
-  throw friendly({ message: `The payee "${name}" was not renamed to "${to}".`, hint: 'A name the list has already merges the two payees after a question.' });
 });
 
 /**
@@ -90,9 +92,9 @@ Then(/^the payee "([^"]*)" should have (no|\d+) rules?$/, async function (name, 
   const want = count === 'no' ? 0 : Number(count);
   const all = await payees(this);
   const p = all.find((x) => h.same(x.name, name));
-  if (!p) throw friendly({ message: `The payees list has no payee "${name}".`, hint: `It lists ${h.listed(all.map((x) => x.name))}.` });
+  if (!p) throw failure(this.page, `The payees list has no payee "${name}".`, { found: `the payees ${h.listed(all.map((x) => x.name))}`, hint: 'Use the name the payees list shows.' });
   const shown = /(\d+)/.test(p.rules) ? Number(/(\d+)/.exec(p.rules)[1]) : 0;
-  if (shown !== want) throw friendly({ message: `The payee "${name}" has ${shown || 'no'} rule(s), not ${want || 'none'}.`, hint: `The payees list says "${p.rules}".` });
+  if (shown !== want) throw failure(this.page, `The payee "${name}" has ${shown || 'no'} rule(s), not ${want || 'none'}.`, { found: `the payees list says "${p.rules}"`, hint: 'Add one with `When I add a rule setting the category to "…" when the payee is "…"`.' });
 });
 
 /** The rules of the rules list: { conditions, actions }. */
@@ -103,15 +105,17 @@ async function rules(world) {
 
 /** Picks an option of the app's popover select (a field or an operator of the rule dialog). */
 async function pick(world, button, option) {
-  await h.press(button);
+  await h.press(world, button, option);
+  // The popover lists its choices as buttons, not options: chooseOption does not apply.
   const choice = world.page.locator('[data-popover]').getByRole('button', { name: option, exact: true });
   try {
-    await choice.first().waitFor({ state: 'visible', timeout: 5000 });
+    await choice.first().waitFor({ state: 'visible', timeout: waitBudget(world, 'lookup') });
   } catch (err) {
+    if (!isTimeout(err)) throw err;
     const offered = await world.page.locator('[data-popover]').getByRole('button').allInnerTexts().catch(() => []);
-    throw friendly({ message: `The rule dialog offers no "${option}".`, cause: err, hint: `It offers ${h.listed(offered)}.` });
+    throw failure(world.page, `The rule dialog offers no "${option}".`, { found: `the choices ${h.listed(offered)}`, hint: 'Use the dialog\'s own words, such as "payee", "notes", "category", "is", "contains".' });
   }
-  await h.press(choice);
+  await clickLocator(world.page, choice.first(), option, { world });
 }
 
 /**
@@ -124,24 +128,25 @@ async function pick(world, button, option) {
  * Example #4: When I add a rule setting the category to "Dining Out" when the notes contains "Lunch"
  * Example #5: Given we add a rule setting the category to "Utilities" when the payee is "Bright Power Co"
  */
-When(/^(?:I|we) add a rule setting the (\w+) to "([^"]*)" when the (\w+) (is|is not|contains|does not contain|matches|is one of) "([^"]*)"$/, async function (actionField, actionValue, field, op, value) {
+When(/^(?:I |we )*add a rule setting the (\w+) to "([^"]*)" when the (\w+) (is|is not|contains|does not contain|matches|is one of) "([^"]*)"$/, async function (actionField, actionValue, field, op, value) {
   const page = this.page;
   await nav.goTo(this, 'Rules');
-  await h.press(page.getByRole('button', { name: 'Add new rule' }));
+  await h.press(this, page.getByRole('button', { name: 'Add new rule' }), 'Add new rule');
   const modal = page.getByTestId('edit-rule-modal');
-  await modal.waitFor({ state: 'visible', timeout: h.waitFor(this) });
+  await modal.waitFor({ state: 'visible', timeout: waitBudget(this, 'step') });
   const condition = modal.getByTestId('condition-list').getByTestId('editor-row').first();
   if (!h.same(await condition.getByTestId('field-select').getByRole('button').innerText(), field)) await pick(this, condition.getByTestId('field-select').getByRole('button'), field);
   if (!h.same(await condition.getByTestId('op-select').getByRole('button').innerText(), op)) await pick(this, condition.getByTestId('op-select').getByRole('button'), op);
-  await h.typeInto(this, condition.getByRole('textbox').first(), value, 'Enter');
+  await h.typeInto(this, condition.getByRole('textbox').first(), value, 'Enter', { name: `the ${field} of the condition`, expect: false });
   const action = modal.getByTestId('action-list').getByTestId('editor-row').first();
   if (!h.same(await action.getByTestId('field-select').getByRole('button').innerText(), actionField)) await pick(this, action.getByTestId('field-select').getByRole('button'), actionField);
-  await h.typeInto(this, action.getByRole('textbox').first(), actionValue, 'Enter');
-  await h.press(modal.getByRole('button', { name: 'Save' }));
+  await h.typeInto(this, action.getByRole('textbox').first(), actionValue, 'Enter', { name: `the ${actionField} of the action`, expect: false });
+  await h.press(this, modal.getByRole('button', { name: 'Save' }), 'Save');
   try {
-    await modal.waitFor({ state: 'detached', timeout: h.waitFor(this) });
+    await modal.waitFor({ state: 'detached', timeout: waitBudget(this, 'step') });
   } catch (err) {
-    throw friendly({ message: 'The rule was not saved.', cause: err, hint: `The dialog says: ${h.clean(await modal.innerText().catch(() => '')).slice(0, 300)}` });
+    if (!isTimeout(err)) throw err;
+    throw failure(page, 'The rule was not saved.', { found: `the dialog says "${h.excerpt(await modal.innerText().catch(() => ''), 300)}"`, hint: 'A value must be one the budget has (a payee, a category).' });
   }
 });
 
@@ -156,27 +161,26 @@ When(/^(?:I|we) add a rule setting the (\w+) to "([^"]*)" when the (\w+) (is|is 
  * Example #5: And the rules list should show a rule "payee is Bright Power Co" that does "set category to Utilities"
  */
 Then(/^the rules list should show a rule "([^"]*)" that does "([^"]*)"$/, async function (conditions, actions) {
-  const has = (a, b) => h.clean(a).toLowerCase().includes(h.clean(b).toLowerCase());
-  let all = [];
-  const deadline = Date.now() + 5000;
-  do {
-    all = await rules(this);
-    if (all.some((r) => has(r.conditions, conditions) && has(r.actions, actions))) return;
-    await this.page.waitForTimeout(250);
-  } while (Date.now() < deadline);
-  throw friendly({ message: `The rules list shows no rule "${conditions}" that does "${actions}".`, hint: `It lists ${h.listed(all.map((r) => `${r.conditions} → ${r.actions}`))}.` });
+  await nav.goTo(this, 'Rules');
+  const rows = this.page.getByTestId('table').getByTestId('row');
+  const rule = rows
+    .filter({ has: this.page.getByTestId('conditions').filter({ hasText: new RegExp(esc(h.clean(conditions)), 'i') }) })
+    .filter({ has: this.page.getByTestId('actions').filter({ hasText: new RegExp(esc(h.clean(actions)), 'i') }) });
+  try {
+    await rule.first().waitFor({ state: 'attached', timeout: waitBudget(this, 'step') });
+  } catch (err) {
+    if (!isTimeout(err)) throw err;
+    const all = await rules(this);
+    throw failure(this.page, `The rules list shows no rule "${conditions}" that does "${actions}".`, { found: `the rules ${h.listed(all.map((r) => `${r.conditions} → ${r.actions}`))}`, hint: 'Use the words the list shows, such as "payee is City Transit" and "set category to Transport".' });
+  }
 });
 
-/** Types in a box of the schedule dialog and picks the option of its list. */
-async function choose(world, input, value) {
-  await input.pressSequentially(value);
-  const option = world.page.getByRole('option').filter({ hasText: value }).first();
-  try {
-    await option.waitFor({ state: 'visible', timeout: 5000 });
-  } catch (err) {
-    throw friendly({ message: `The schedule dialog offers no "${value}".`, cause: err, hint: 'A payee is made when it is new ("Create payee"); an account must be one of the budget.' });
-  }
-  await option.click();
+/** Types in a box of the schedule dialog and picks the option of its list (a new payee: its "Create payee" option). */
+async function choose(world, input, value, name) {
+  await chooseOption(world.page, input, value, {
+    world, name, exact: false,
+    hint: 'A payee is made when it is new ("Create payee"); an account must be one of the budget.',
+  });
 }
 
 /**
@@ -189,21 +193,22 @@ async function choose(world, input, value) {
  * Example #4: Given we add a schedule "Insurance" paying "48.10" to "Example Insurer" from the account "Everyday Checking"
  * Example #5: When I add a schedule "Streaming" paying "9.99" to "Example Films" from the account "Travel Card"
  */
-When(/^(?:I|we) add a schedule "([^"]*)" paying "([^"]*)" to "([^"]*)" from the account "([^"]*)"$/, async function (name, amount, payee, accountName) {
+When(/^(?:I |we )*add a schedule "([^"]*)" paying "([^"]*)" to "([^"]*)" from the account "([^"]*)"$/, async function (name, amount, payee, accountName) {
   const page = this.page;
   await nav.goTo(this, 'Schedules');
-  await h.press(page.getByRole('button', { name: 'Add new schedule' }));
+  await h.press(this, page.getByRole('button', { name: 'Add new schedule' }), 'Add new schedule');
   const modal = page.getByTestId('schedule-edit-modal');
-  await modal.waitFor({ state: 'visible', timeout: h.waitFor(this) });
-  await modal.getByRole('textbox', { name: /Schedule name/i }).fill(name);
-  await choose(this, modal.getByRole('textbox', { name: 'Payee' }), payee);
-  await choose(this, modal.getByRole('textbox', { name: 'Account' }), accountName);
-  await modal.getByRole('textbox', { name: 'Amount' }).fill(String(amount));
-  await h.press(modal.getByRole('button', { name: 'Add', exact: true }));
+  await modal.waitFor({ state: 'visible', timeout: waitBudget(this, 'step') });
+  await h.typeInto(this, modal.getByRole('textbox', { name: /Schedule name/i }), name, null, { name: 'Schedule name' });
+  await choose(this, modal.getByRole('textbox', { name: 'Payee' }), payee, 'Payee');
+  await choose(this, modal.getByRole('textbox', { name: 'Account' }), accountName, 'Account');
+  await h.typeInto(this, modal.getByRole('textbox', { name: 'Amount' }), String(amount), null, { name: 'Amount' });
+  await h.press(this, modal.getByRole('button', { name: 'Add', exact: true }), 'Add');
   try {
-    await modal.waitFor({ state: 'detached', timeout: h.waitFor(this) });
+    await modal.waitFor({ state: 'detached', timeout: waitBudget(this, 'step') });
   } catch (err) {
-    throw friendly({ message: `The schedule "${name}" was not added.`, cause: err, hint: `The dialog says: ${h.clean(await modal.innerText().catch(() => '')).slice(0, 300)}` });
+    if (!isTimeout(err)) throw err;
+    throw failure(page, `The schedule "${name}" was not added.`, { found: `the dialog says "${h.excerpt(await modal.innerText().catch(() => ''), 300)}"`, hint: 'A schedule needs a name, a payee, an account and an amount.' });
   }
 });
 
@@ -221,13 +226,11 @@ Then(/^the schedules list should show a schedule:$/, async function (table) {
   const want = {};
   for (const [k, v] of table.raw()) want[h.clean(k).toLowerCase()] = v;
   await nav.goTo(this, 'Schedules');
-  let rows = [];
-  const deadline = Date.now() + 5000;
   const match = (r) => Object.entries(want).every(([f, v]) => (f === 'amount' ? h.sameAmount(r.cells.amount, v) : h.same(r.cells[f], v)));
-  do {
-    rows = await tableRows(this);
-    if (rows.some(match)) return;
-    await this.page.waitForTimeout(250);
-  } while (Date.now() < deadline);
-  throw friendly({ message: `The schedules list shows no schedule with ${Object.entries(want).map(([k, v]) => `${k} ${v}`).join(', ')}.`, hint: `It lists ${h.listed(rows.map((r) => ['name', 'payee', 'account', 'date', 'status', 'amount'].map((f) => r.cells[f]).filter(Boolean).join(' / ')))}.` });
+  // Amounts are compared as numbers, so the rows are read and compared in Node.
+  await eventually(this, () => tableRows(this), (rows) => rows.some(match), {
+    message: `The schedules list shows no schedule with ${Object.entries(want).map(([k, v]) => `${k} ${v}`).join(', ')}.`,
+    found: (rows) => `the schedules ${h.listed((rows || []).map((r) => ['name', 'payee', 'account', 'date', 'status', 'amount'].map((f) => r.cells[f]).filter(Boolean).join(' / ')))}`,
+    hint: 'Name the fields as the list does: name, payee, account, date, status, amount.',
+  });
 });

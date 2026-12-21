@@ -2,7 +2,7 @@
   "name": "@webship-js/actual-budget-steps",
   "version": "2.0.0",
   "description": "Cucumber step definitions for the Actual Budget personal finance app, a plugin for webship-js (Playwright and Cucumber): signing in to the budget server, opening and making budget files, accounts (add, close), transactions (add, edit, split, categorise, reconcile, import a CSV or OFX file), the budget page (assign to a category, carry over, the amount to budget), categories and groups, payees and rules, schedules, the reports and the settings.",
-  "main": "tests/step-definitions/budget-defaults.js",
+  "main": "tests/step-definitions/actual-budget-defaults.js",
   "files": [
     "tests/step-definitions/",
     "tests/features/",
@@ -64,11 +64,11 @@
     "node": ">= 24.0"
   },
   "peerDependencies": {
-    "webship-js": "^2.0.21"
+    "webship-js": "^2.0.22"
   },
   "devDependencies": {
     "tsx": "^4.23.0",
-    "webship-js": "^2.0.21"
+    "webship-js": "^2.0.22"
   },
   "overrides": {
     "@cucumber/cucumber": "^12"

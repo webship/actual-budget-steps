@@ -140,8 +140,8 @@ module.exports = {
     format: ['@cucumber/pretty-formatter', 'json:tests/reports/cucumber_report.json'],
     worldParameters: {
       launchUrl,
-      // How long a step waits for the app (seconds).
-      budgetApp: { wait: 30 },
+      // How long a step waits (milliseconds): an element to act on, what an action shows, a page or a budget to open.
+      timeouts: { lookup: 5000, step: 15000, page: 30000 },
       // The app asks GitHub for its newest release on every load (its update notice); GitHub refuses an address
       // that asks too often (403), which is not the app's fault.
       javascript: { mode: 'warn', levels: ['error'], ignore: 'api\\.github\\.com/repos/' },
@@ -237,7 +237,7 @@ Not tested:
 ## Requirements
 
 - Node.js 24 or later
-- A webship-js 2.0 test project (webship-js 2.0.21 or later)
+- A webship-js 2.0 test project (webship-js 2.0.22 or later)
 - A budget server (`@actual-app/sync-server`; proven on 26.12.0) and the browser able to reach it, over HTTPS or on
   `localhost`/`127.0.0.1`: the app needs a cross-origin isolated page (`SharedArrayBuffer`), so a browser flag such as
   `--disable-web-security` stops it ("Fatal Error").
@@ -278,7 +278,11 @@ Pages and text are webship-js's own steps too (`I am on "/budget"`, `I should se
   `edit-rule-modal`, `schedule-edit-modal`).
 - **The app's own signals.** Signed in when the files list, the first-run welcome or an open budget shows; a budget open
   when its name shows in the sidebar; a dialog done when it is gone; a page moved when the month bar's `data-month`
-  changed. A check of an amount retries for a few seconds while the app recomputes. No fixed sleeps.
+  changed. A check of an amount reads it again while the app recomputes (webship-js's `eventually`). No fixed sleeps,
+  no literal timeouts: every wait length comes from `worldParameters.timeouts`.
+- **Typing as a person types.** A box that re-renders as it takes the focus (the add-account dialog, the cells of a
+  transaction) is typed into key by key with webship-js's `typeLocator`, which checks the value and says where the text
+  went when it lands elsewhere. Clicks go through `clickLocator`; pickers through `chooseOption`.
 - **Transactions by their payee**, as a person reads the list: the newest transaction with that payee. Fields are named
   as the columns are: date, payee, notes, category, payment, deposit.
 - **Amounts as numbers.** `"1500"`, `"1,500.00"` and, in the "1.000,33" format, `"1.500,00"` are the same amount.
@@ -286,16 +290,28 @@ Pages and text are webship-js's own steps too (`I am on "/budget"`, `I should se
   budget opens).
 - **The first-run notice** ("Welcome to …! Take the tour") covers the bottom right corner of a new browser: opening a
   budget closes it, as a person would.
-- **Failures say what was found.** `The account "Home Investment" has a balance of 12,000.00, not 11,000.00.`;
-  `The budget lists no category "Yachts". Hint: It lists "Groceries", "Dining Out", …`.
+- **Failures say what was found, the page and a hint.** `The account "Home Investment" does not have a balance of
+  11,000.00. Found: the balance 12,000.00`; `The budget lists no category "Yachts". Found: the categories "Groceries",
+  "Dining Out", …`.
 
 ## Settings
 
-`worldParameters.budgetApp` in `cucumber.js`:
+`worldParameters.timeouts` in `cucumber.js`, read by webship-js's `waitBudget()` (milliseconds; each is kept 5 s below
+the step timeout, `WEBSHIP_STEP_TIMEOUT`, 45 s):
 
-| Key | Default | What it does |
-| --- | --- | --- |
-| `wait` | `BUDGET_APP_WAIT`, else 30 | How long a step waits for the app, a page or a dialog (seconds). |
+| Key | Env var | Default | What it does |
+| --- | --- | --- | --- |
+| `lookup` | `WEBSHIP_WAIT_LOOKUP` | 5000 | How long a step looks for an element it is about to act on. |
+| `step` | `WEBSHIP_WAIT_STEP` | 15000 | How long a step waits for what an action shows: a dialog, a line, an amount. |
+| `page` | `WEBSHIP_WAIT_PAGE` | 30000 | How long a step waits for a page, the app or a budget to open. |
+
+`worldParameters.budgetApp`:
+
+| Key | Env var | Default | What it does |
+| --- | --- | --- | --- |
+| `notice` | `BUDGET_APP_NOTICE_WAIT` | 2000 | How long the first-run welcome notice is looked for when a budget opens (milliseconds). |
+
+On a slow machine raise `step` or `page`, never a step's own code.
 
 ## Accounts
 
@@ -430,6 +446,9 @@ the 108 other step packs on npm (December 2026), both ways: no phrase of one mat
 phrasings were changed for it: a report card's amount (`the "Net Worth" report card should show "…"`), opening a report
 (`from its card`), the formatting options (`the formatting option "Number format" should be "…"`) and removing a
 category (`I remove the category "…" from the budget`).
+
+The phrases start with an optional "I" or "we" (`When I add a transaction:`, `And add a transaction:`). With that, they
+were checked again, both ways, against webship-js 2.0.22 and `@webship-js/diffy-steps` 2.1.4: no clash.
 
 ## The app's own tests and this pack
 

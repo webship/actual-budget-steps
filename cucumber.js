@@ -67,9 +67,18 @@ module.exports = {
     },
     worldParameters: {
       launchUrl,
-      // The budget app: how long a step waits for it (seconds; a budget opens in a few).
+      // How long a step waits (milliseconds), read by webship-js's waitBudget(): `lookup` for an element a step is about
+      // to act on, `step` for what a step waits to see after an action, `page` for a page or a budget to open. The env
+      // vars WEBSHIP_WAIT_LOOKUP, WEBSHIP_WAIT_STEP and WEBSHIP_WAIT_PAGE win; each is kept 5 s below the step timeout.
+      timeouts: {
+        lookup: 5000,
+        step: 15000,
+        page: 30000,
+      },
+      // The budget app: how long the first-run welcome notice is looked for when a budget opens (milliseconds; it
+      // shows on some opens only). BUDGET_APP_NOTICE_WAIT changes it.
       budgetApp: {
-        wait: Number(process.env.BUDGET_APP_WAIT || 30),
+        notice: 2000,
       },
       // Video of the browser: 'off', 'on', 'on-failure' or 'tag' (scenarios tagged @video; @no-video opts out).
       video: { mode: process.env.WEBSHIP_VIDEO || 'off', dir: './videos', size: { width: 1280, height: 720 }, filenamePattern: '{datetime}.{feature_file}.{scenario}.{status}.{ext}' },
